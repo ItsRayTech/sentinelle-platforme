@@ -19,6 +19,7 @@ Ce projet propose une **plateforme de décision** capable d'évaluer le risque d
 ## ⏱️ Demo en 60 secondes
 
 ```bash
+cp .env.example .env
 docker compose up --build
 curl -X POST http://localhost:8000/decision -H "Content-Type: application/json" -d @examples/accept.json
 open http://localhost:8000/docs
@@ -53,7 +54,7 @@ open http://localhost:3000
 
 ## 3. Stack Technique
 - **API** : FastAPI, Pydantic, SQLAlchemy
-- **Moteur de Décision Hybride** : Combine un score de risque (Régression Logistique) et un score de fraude (Isolation Forest - Non supervisé).
+- **Moteur de Décision Hybride** : Combine un score de risque (Régression Logistique) et un score de fraude (Gradient Boosting supervisé, comparé à une Isolation Forest non supervisée).
 - **Explicabilité** :
   - **SHAP Global** (analyse offline, MLflow)
   - **SHAP Local** (calcul temps réel via LinearExplainer)
@@ -144,7 +145,7 @@ curl -X POST "http://localhost:8000/decision" \
   "policy_rule": "otherwise => ACCEPT",
   "model_versions": {
     "credit_risk": "credit_risk:logreg(seed=42, run_id=abc123)",
-    "fraud": "fraud:isolation_forest(seed=42)"
+    "fraud": "fraud:hist_gradient_boosting(seed=42)"
   },
   "report_summary": "Décision ACCEPT..."
 }
@@ -173,22 +174,32 @@ curl -X POST "http://localhost:8000/review/dcn_..." \
 ## 8. Modèles & Métriques
 
 ### ✅ Risque de Crédit (Supervisé)
-- Régression Logistique (référence)
-- XGBoost (candidat)
-- Suivi MLflow activé
-- Sélection automatique du meilleur modèle (AUC + Rappel défaut)
-- Artefacts versionnés (`model.joblib`, `metrics.json`)
+- Régression Logistique (champion, déployée) : interprétable, expliquée par SHAP linéaire
+- XGBoost (challenger) avec `scale_pos_weight` pour compenser le déséquilibre des classes
+- Suivi MLflow activé, artefacts versionnés (`model.joblib`, `metrics.json`)
+- Métriques : AUC, PR-AUC, recall et précision sur la classe défaut, score de Brier
 
-### ✅ Détection de Fraude (Anomalies)
-- Isolation Forest (contamination calibrée)
-- Normalisation des scores vers [0,1]
-- Évaluation via AUC & Average Precision
-- Artefacts versionnés
+### ✅ Détection de Fraude (Supervisé)
+- HistGradientBoosting (scikit-learn), `class_weight="balanced"` : modèle déployé
+- Isolation Forest (non supervisée) conservée comme baseline de comparaison
+- Score de fraude = probabilité de la classe fraude (`predict_proba`)
+- Évaluation : AUC, PR-AUC, taux d'alerte / recall / précision aux seuils de la politique
 
-### Métriques observées (synthetic data)
-- AUC Credit Risk ≈ > 0.85
-- Recall défaut ≈ > 0.70
-- AUC Fraud ≈ > 0.90 (synthetic benchmark)
+### Métriques observées (données synthétiques, jeu de test de 20 %)
+
+Les données étant générées par une formule connue, on peut calculer le **plafond théorique** :
+l'AUC qu'obtiendrait un modèle connaissant la vraie probabilité. Au-delà, il ne reste que du bruit.
+
+| Modèle | AUC | PR-AUC | Plafond théorique (AUC) |
+|---|---|---|---|
+| Crédit – Régression logistique (déployée) | 0,762 | 0,311 | 0,762 |
+| Crédit – XGBoost (challenger) | 0,749 | 0,297 | 0,762 |
+| Fraude – Gradient Boosting (déployé) | 0,720 | 0,124 | 0,724 |
+| Fraude – Isolation Forest (baseline) | 0,594 | 0,048 | 0,724 |
+
+- **Crédit** : la régression logistique atteint le plafond théorique ; recall défaut 0,67 au seuil 0,5 (taux de défaut : 9,2 %).
+- **Fraude** : au seuil d'alerte 0,85, 1 % des transactions sont alertées avec une précision de 30 % (taux de fraude : 3,1 %) ; au seuil 0,7, 4 % d'alertes, recall 21 %.
+- XGBoost sans `scale_pos_weight` avait un recall défaut de 0,08 : au seuil 0,5, il ne prédisait presque jamais « défaut ».
 
 Toutes les expériences sont visibles dans MLflow :
 http://localhost:5001
@@ -270,7 +281,7 @@ Ceci est un projet de démonstration utilisant des données publiques ou synthé
 * [x] Logs d'audit + stockage des décisions
 * [x] Endpoint de revue humaine
 * [x] Modèle Credit Risk supervisé
-* [x] Modèle Fraud (Isolation Forest)
+* [x] Modèle Fraud (Gradient Boosting supervisé + baseline Isolation Forest)
 * [x] Tracking MLflow + artefacts
 * [x] Agent IA pour génération de rapports
 * [x] SHAP réel global + local

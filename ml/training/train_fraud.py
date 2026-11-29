@@ -7,11 +7,11 @@ import joblib
 import numpy as np
 import pandas as pd
 from sklearn.compose import ColumnTransformer
-from sklearn.metrics import roc_auc_score, average_precision_score
+from sklearn.metrics import average_precision_score, precision_score, recall_score, roc_auc_score
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
-from sklearn.ensemble import IsolationForest
+from sklearn.ensemble import HistGradientBoostingClassifier, IsolationForest
 
 
 # -----------------------------
@@ -92,6 +92,41 @@ def generate_synthetic_fraud_data(cfg: FraudDataConfig) -> pd.DataFrame:
     return df
 
 
+def true_fraud_logit(df: pd.DataFrame) -> np.ndarray:
+    """
+    Logit "réel" du générateur synthétique (à une constante près, sans effet sur l'AUC).
+    Sert de plafond théorique : aucun modèle ne peut faire mieux, le reste est du bruit.
+    """
+    night = ((df["hour"] >= 23) | (df["hour"] <= 5)).astype(float)
+    new_device = df["is_new_device"].astype(float)
+    combo = (df["merchant_category"] == "electronics").astype(float) * new_device * night
+    return np.asarray(
+        1.6 * night
+        + 1.4 * (df["amount"] > 800).astype(float)
+        + 1.2 * (df["distance_from_home_km"] > 200).astype(float)
+        + 1.0 * new_device
+        + 0.9 * (df["country"] == "US").astype(float)
+        + 2.0 * combo,
+        dtype=float,
+    )
+
+
+# Seuils de décision utilisés par l'API (voir api/app/settings.py)
+OPERATING_THRESHOLDS = [0.5, 0.7, 0.85]
+
+
+def operating_points(y_true: np.ndarray, score: np.ndarray) -> dict:
+    points = {}
+    for th in OPERATING_THRESHOLDS:
+        pred = (score >= th).astype(int)
+        points[str(th)] = {
+            "alert_rate": float(pred.mean()),
+            "recall_fraud": float(recall_score(y_true, pred, zero_division=0)),
+            "precision_fraud": float(precision_score(y_true, pred, zero_division=0)),
+        }
+    return points
+
+
 # -----------------------------
 # 2) Training
 # -----------------------------
@@ -135,48 +170,71 @@ def main():
         X, y, test_size=0.2, random_state=cfg.seed, stratify=y
     )
 
-    preprocessor = build_preprocessor()
-
-    # IsolationForest est non supervisé : on entraîne sur des données "principalement normales"
-    # Pour le MVP : filtrer la fraude dans le jeu d'entraînement pour simuler un scénario réel
+    # --- Baseline non supervisée : Isolation Forest ---
+    # Entraînée sur des transactions "normales" uniquement (scénario sans labels).
     X_train_normal = X_train[y_train == 0]
+    iso = Pipeline(steps=[
+        ("preprocess", build_preprocessor()),
+        ("model", IsolationForest(
+            n_estimators=300,
+            contamination=cfg.fraud_rate,
+            random_state=cfg.seed,
+            n_jobs=4,
+        )),
+    ])
+    iso.fit(X_train_normal)
+    iso_score = -iso.decision_function(X_test)  # plus haut = plus anormal
+    iso_metrics = {
+        "auc": float(roc_auc_score(y_test, iso_score)),
+        "pr_auc": float(average_precision_score(y_test, iso_score)),
+    }
 
-    iso = IsolationForest(
-        n_estimators=300,
-        contamination=cfg.fraud_rate,  # expected anomaly proportion
-        random_state=cfg.seed,
-        n_jobs=4,
-    )
+    # --- Modèle déployé : Gradient Boosting supervisé ---
+    # Les labels de fraude existent : un modèle supervisé les exploite directement.
+    # Les arbres capturent seuls les interactions (nuit x nouvel appareil x électronique)
+    # et les effets non linéaires de l'heure, sans feature engineering.
+    # HistGradientBoosting (scikit-learn) : pas de dépendance supplémentaire côté API.
+    model = Pipeline(steps=[
+        ("preprocess", build_preprocessor()),
+        ("model", HistGradientBoostingClassifier(
+            max_iter=300,
+            learning_rate=0.05,
+            max_depth=4,
+            class_weight="balanced",
+            random_state=cfg.seed,
+        )),
+    ])
+    model.fit(X_train, y_train)
+    fraud_score = model.predict_proba(X_test)[:, 1]
+    gb_metrics = {
+        "auc": float(roc_auc_score(y_test, fraud_score)),
+        "pr_auc": float(average_precision_score(y_test, fraud_score)),
+        "operating_points": operating_points(y_test, fraud_score),
+    }
 
-    model = Pipeline(steps=[("preprocess", preprocessor), ("model", iso)])
-    model.fit(X_train_normal)
-
-    # Scores : IsolationForest donne un score d'anomalie via decision_function (plus haut = plus normal)
-    # On convertit en "probabilité d'anomalie" dans [0,1] :
-    normal_score = model.decision_function(X_test)  # plus haut signifie normal
-    anomaly_score = -normal_score
-    # Normaliser à [0,1] pour une sortie API stable
-    min_s, max_s = float(anomaly_score.min()), float(anomaly_score.max())
-    fraud_score = (anomaly_score - min_s) / (max_s - min_s + 1e-9)
-
-    # Évaluer vs labels (nous avons des labels synthétiques)
-    auc = roc_auc_score(y_test, fraud_score)
-    ap = average_precision_score(y_test, fraud_score)
+    oracle = true_fraud_logit(X_test)
+    oracle_metrics = {
+        "auc": float(roc_auc_score(y_test, oracle)),
+        "pr_auc": float(average_precision_score(y_test, oracle)),
+    }
 
     model_path = out_dir / "model.joblib"
     joblib.dump(model, model_path)
 
     metrics = {
-        "model": "isolation_forest",
-        "auc": float(auc),
-        "avg_precision": float(ap),
+        "model": "hist_gradient_boosting",
+        "auc": gb_metrics["auc"],
+        "pr_auc": gb_metrics["pr_auc"],
+        "operating_points": gb_metrics["operating_points"],
+        "baseline_isolation_forest": iso_metrics,
+        "oracle_metrics": oracle_metrics,
         "fraud_rate": fraud_rate,
         "data_config": asdict(cfg),
         "features_numeric": NUM_COLS,
         "features_categorical": CAT_COLS,
         "features_bool": BOOL_COLS,
         "target": TARGET,
-        "score_normalization": "minmax_on_test (MVP)",
+        "score": "predict_proba (classe fraude, class_weight=balanced)",
     }
     with open(out_dir / "metrics.json", "w", encoding="utf-8") as f:
         json.dump(metrics, f, indent=2, ensure_ascii=False)
@@ -195,7 +253,10 @@ def main():
 
     print("✅ Fraud training done")
     print(f"Saved: {model_path}")
-    print("AUC:", float(auc), "AP:", float(ap), "fraud_rate:", fraud_rate)
+    print(f"Gradient Boosting  AUC={gb_metrics['auc']:.3f}  PR-AUC={gb_metrics['pr_auc']:.3f}")
+    print(f"Isolation Forest   AUC={iso_metrics['auc']:.3f}  PR-AUC={iso_metrics['pr_auc']:.3f}")
+    print(f"Plafond théorique  AUC={oracle_metrics['auc']:.3f}  PR-AUC={oracle_metrics['pr_auc']:.3f}")
+    print("fraud_rate:", fraud_rate)
 
 
 if __name__ == "__main__":
