@@ -23,7 +23,7 @@ Le système repose sur une architecture micro-services isolés via Docker :
 1.  **API Gateway (FastAPI)** : Point d'entrée unique. Elle orchestre la validation des données (Pydantic), l'interrogation des modèles ML et l'application des politiques de décision.
 2.  **Moteur de Scoring (Scikit-Learn / XGBoost)** :
     *   **Crédit (Supervisé)** : Régression Logistique pour sa transparence et sa robustesse.
-    *   **Fraude (Non-supervisé)** : Isolation Forest pour la détection d'anomalies (fraudes inconnues).
+    *   **Fraude (Supervisé)** : Gradient Boosting entraîné sur les labels de fraude, comparé à une Isolation Forest (détection d'anomalies).
 3.  **Agent Explicatif (LLM)** : Service dédié qui consomme les scores bruts et les valeurs SHAP pour générer un rapport narratif en français.
 4.  **Observabilité (Grafana/Prometheus/MLflow)** : Stack de monitoring pour suivre la performance des modèles (Dérive des données / Data Drift) et la santé des services en production.
 
@@ -38,7 +38,7 @@ Chaque technologie a été choisie pour répondre à une contrainte spécifique 
 
 ### 🤖 Modèles ML : Simplicité vs Complexité
 *   **Risque Crédit (Régression Logistique)** : Choisi pour son **interprétabilité native**. Dans le domaine bancaire, pouvoir expliquer pourquoi un crédit est refusé est une obligation légale.
-*   **Fraude (Isolation Forest)** : Choisi pour sa capacité à détecter les **anomalies** (outliers) sans avoir besoin d'un historique de fraudes étiqueté, souvent rare ou obsolète.
+*   **Fraude (Gradient Boosting)** : Les labels de fraude sont disponibles, un modèle supervisé les exploite (AUC 0,72, contre 0,59 pour l'Isolation Forest). Les arbres capturent seuls les interactions (nuit × nouvel appareil × électronique). L'Isolation Forest reste la baseline et une piste pour les fraudes nouvelles, absentes de l'historique.
 
 ### ⚖️ SHAP (Shapley Additive Explanations)
 *   **Pourquoi ?** Fournit une mesure mathématiquement rigoureuse de la contribution de chaque variable au score final. Indispensable pour l'explicabilité locale ("Pourquoi ce client spécifique a été rejeté ?").

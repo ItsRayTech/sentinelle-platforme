@@ -46,7 +46,9 @@ En entretien, on te demandera "Pourquoi X et pas Y ?". Voici les réponses :
 
 ### 🤖 Pourquoi ces modèles ML ?
 *   **Pour le Crédit (Logistic Regression / XGBoost)** : On a besoin d'**interprétabilité**. Une banque doit pouvoir dire pourquoi un crédit est refusé. La régression logistique est transparente.
-*   **Pour la Fraude (Isolation Forest)** : La fraude change tout le temps. Un modèle supervisé apprendrait "les fraudes d'hier". L'*Isolation Forest* détecte les **anomalies** (ce qui sort de l'ordinaire), ce qui est plus robuste pour détecter les *nouveaux* types de fraudes.
+*   **Pour la Fraude (Gradient Boosting supervisé)** : J'ai d'abord utilisé une *Isolation Forest* (détection d'anomalies sans labels). En la comparant à un modèle supervisé, l'écart était net : AUC 0,59 contre 0,72. Quand on a des labels de fraude, il faut s'en servir. La limite d'un modèle supervisé, c'est qu'il apprend "les fraudes d'hier" : l'Isolation Forest reste une bonne piste en complément pour repérer des fraudes nouvelles.
+*   **Le bug que j'ai trouvé** : l'API transformait le score de l'Isolation Forest avec une sigmoïde. Résultat : le score restait entre 0,45 et 0,52 et n'atteignait jamais le seuil d'alerte (0,85). L'alerte fraude ne pouvait pas se déclencher. Je l'ai corrigé en passant au modèle supervisé et j'ai ajouté un test qui documente le problème.
+*   **Pourquoi une AUC de 0,76 sur le crédit ?** Les données sont synthétiques et générées par une formule connue. J'ai calculé le plafond théorique : 0,762. Ma régression logistique l'atteint, donc un modèle plus complexe (XGBoost) ne peut rien gagner : le reste est du bruit aléatoire. Sur des données réelles, l'écart entre modèles serait plus intéressant à étudier.
 
 ### ⚖️ Pourquoi SHAP (Shapley Additive Explanations) ?
 *   C'est le standard de l'industrie pour l'explicabilité. Ça nous dit *exactement* combien chaque variable (revenu, âge, dette) a contribué au score final, positivement ou négativement.

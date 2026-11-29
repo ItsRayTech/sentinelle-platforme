@@ -2,15 +2,28 @@
   "best_model": "logreg",
   "best_metrics": {
     "auc": 0.762066800799814,
-    "recall_default": 0.6702937976060935
+    "pr_auc": 0.3107412054412555,
+    "recall_default": 0.6702937976060935,
+    "precision_default": 0.19807073954983923,
+    "brier": 0.19459115262927648
   },
   "logreg_metrics": {
     "auc": 0.762066800799814,
-    "recall_default": 0.6702937976060935
+    "pr_auc": 0.3107412054412555,
+    "recall_default": 0.6702937976060935,
+    "precision_default": 0.19807073954983923,
+    "brier": 0.19459115262927648
   },
   "xgb_metrics": {
-    "auc": 0.7534368773170591,
-    "recall_default": 0.08378672470076169
+    "auc": 0.7489945705672283,
+    "pr_auc": 0.29680313406971537,
+    "recall_default": 0.6343852013057671,
+    "precision_default": 0.20173010380622838,
+    "brier": 0.18335541787509715
+  },
+  "oracle_metrics": {
+    "auc": 0.7620406787467982,
+    "pr_auc": 0.3123430640629453
   },
   "default_rate": 0.09194,
   "data_config": {
@@ -30,5 +43,5 @@
   ],
   "target": "default_flag",
   "threshold": 0.5,
-  "mlflow_run_id": "81306944a2ac412383e1cc9e55e6f9d1"
+  "mlflow_run_id": "2b34158b6f664f6ab077569798f39b27"
 }

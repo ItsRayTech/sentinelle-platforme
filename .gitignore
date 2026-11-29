@@ -8,3 +8,8 @@ ml/artifacts/
 mlflow/artifacts/
 .coverage
 htmlcov/
+
+# Bases locales et artefacts MLflow
+*.db
+ml/mlflow/*
+!ml/mlflow/.gitkeep

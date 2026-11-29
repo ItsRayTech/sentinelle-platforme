@@ -10,7 +10,13 @@ import numpy as np
 import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import roc_auc_score, recall_score
+from sklearn.metrics import (
+    average_precision_score,
+    brier_score_loss,
+    precision_score,
+    recall_score,
+    roc_auc_score,
+)
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
@@ -104,6 +110,27 @@ def generate_synthetic_credit_data(cfg: DataConfig) -> pd.DataFrame:
     return df
 
 
+def true_default_probability(df: pd.DataFrame) -> np.ndarray:
+    """
+    Probabilité de défaut "réelle" utilisée par le générateur synthétique.
+    Elle sert de plafond théorique : aucun modèle ne peut dépasser l'AUC obtenue
+    avec cette probabilité, car le reste est du bruit aléatoire (tirage binomial).
+    """
+    emp = df["employment_status"]
+    logit = (
+        -2.2
+        + 2.3 * np.clip(df["debt_to_income"], 0, 1.0)
+        + 0.35 * df["late_payments_12m"]
+        + 0.6 * (emp == "CDD").astype(float)
+        + 0.9 * (emp == "SANS_EMPLOI").astype(float)
+        + 0.5 * (emp == "ETUDIANT").astype(float)
+        - 0.000020 * df["income_annual"]
+        - 0.0020 * df["credit_history_length_months"]
+        + 0.05 * (df["num_open_accounts"] > 10).astype(float)
+    )
+    return sigmoid(np.asarray(logit, dtype=float))
+
+
 # -----------------------------
 # 2) Training utilities
 # -----------------------------
@@ -140,17 +167,24 @@ def build_preprocessor() -> ColumnTransformer:
     )
 
 
-def evaluate_model(model: Pipeline, X_test: pd.DataFrame, y_test: np.ndarray) -> dict:
-    # Predict proba for AUC
+def evaluate_model(model: Pipeline, X_test: pd.DataFrame, y_test: np.ndarray, threshold: float = 0.5) -> dict:
     proba = model.predict_proba(X_test)[:, 1]
-    auc = roc_auc_score(y_test, proba)
 
-    # Seuil de décision pour le rappel (classe défaut=1)
-    # En risque crédit, le rappel sur défaut est souvent important -> seuil 0.5 pour le MVP
-    pred = (proba >= 0.5).astype(int)
-    recall = recall_score(y_test, pred, pos_label=1)
+    # Seuil de décision pour le rappel (classe défaut=1).
+    # Les deux modèles compensent le déséquilibre des classes (class_weight / scale_pos_weight),
+    # sinon un seuil de 0.5 ne prédit presque jamais "défaut" avec ~9 % de défauts.
+    pred = (proba >= threshold).astype(int)
 
-    return {"auc": float(auc), "recall_default": float(recall)}
+    return {
+        "auc": float(roc_auc_score(y_test, proba)),
+        # PR-AUC : plus informative que l'AUC ROC quand la classe positive est rare
+        "pr_auc": float(average_precision_score(y_test, proba)),
+        "recall_default": float(recall_score(y_test, pred, pos_label=1)),
+        "precision_default": float(precision_score(y_test, pred, pos_label=1, zero_division=0)),
+        # Brier : qualité des probabilités (calibration). NB : class_weight="balanced"
+        # gonfle les probabilités, d'où un Brier plus élevé qu'un modèle non pondéré.
+        "brier": float(brier_score_loss(y_test, proba)),
+    }
 
 
 def setup_mlflow() -> None:
@@ -211,6 +245,14 @@ def main():
         })
         mlflow.log_metrics({"default_rate": default_rate})
 
+        # Plafond théorique (possible uniquement car les données sont synthétiques)
+        oracle_proba = true_default_probability(X_test)
+        oracle_metrics = {
+            "auc": float(roc_auc_score(y_test, oracle_proba)),
+            "pr_auc": float(average_precision_score(y_test, oracle_proba)),
+        }
+        mlflow.log_metrics({"oracle_auc": oracle_metrics["auc"], "oracle_pr_auc": oracle_metrics["pr_auc"]})
+
         # 2) Baseline: Logistic Regression
         logreg = LogisticRegression(
             max_iter=2000,
@@ -220,16 +262,16 @@ def main():
         model_logreg = Pipeline(steps=[("preprocess", preprocessor), ("model", logreg)])
         model_logreg.fit(X_train, y_train)
         metrics_logreg = evaluate_model(model_logreg, X_test, y_test)
-        mlflow.log_metrics({
-            "logreg_auc": metrics_logreg["auc"],
-            "logreg_recall_default": metrics_logreg["recall_default"],
-        })
+        mlflow.log_metrics({f"logreg_{k}": v for k, v in metrics_logreg.items()})
 
         # 3) Challenger: XGBoost
         metrics_xgb = None
         model_xgb = None
         if XGBClassifier is not None:
+            # Compense le déséquilibre des classes (sinon recall ~0.08 au seuil 0.5)
+            scale_pos_weight = float((y_train == 0).sum() / max((y_train == 1).sum(), 1))
             xgb = XGBClassifier(
+                scale_pos_weight=scale_pos_weight,
                 n_estimators=400,
                 max_depth=4,
                 learning_rate=0.05,
@@ -243,21 +285,16 @@ def main():
             model_xgb = Pipeline(steps=[("preprocess", preprocessor), ("model", xgb)])
             model_xgb.fit(X_train, y_train)
             metrics_xgb = evaluate_model(model_xgb, X_test, y_test)
-            mlflow.log_metrics({
-                "xgb_auc": metrics_xgb["auc"],
-                "xgb_recall_default": metrics_xgb["recall_default"],
-            })
+            mlflow.log_metrics({f"xgb_{k}": v for k, v in metrics_xgb.items()})
 
-        # 4) Select best model
-        candidates = [("logreg", model_logreg, metrics_logreg)]
-        if model_xgb is not None and metrics_xgb is not None:
-            candidates.append(("xgb", model_xgb, metrics_xgb))
-
-        def score_key(item):
-            _, _, m = item
-            return (m["auc"], m["recall_default"])
-
-        best_name, best_model, best_metrics = sorted(candidates, key=score_key, reverse=True)[0]
+        # 4) Champion / challenger
+        # La régression logistique est le modèle déployé : l'API l'explique avec un SHAP
+        # linéaire et n'embarque pas xgboost. XGBoost est un challenger, comparé et loggé.
+        # Sur ces données, la logistique atteint déjà le plafond théorique (oracle_auc) :
+        # un modèle plus complexe ne peut rien gagner, le reste est du bruit.
+        best_name, best_model, best_metrics = "logreg", model_logreg, metrics_logreg
+        if metrics_xgb is not None and metrics_xgb["auc"] > metrics_logreg["auc"]:
+            print("ℹ️  Le challenger XGBoost dépasse la logistique : à étudier avant déploiement.")
 
         mlflow.log_params({"best_model": best_name})
         mlflow.log_metrics({
@@ -274,6 +311,7 @@ def main():
             "best_metrics": best_metrics,
             "logreg_metrics": metrics_logreg,
             "xgb_metrics": metrics_xgb,
+            "oracle_metrics": oracle_metrics,
             "default_rate": default_rate,
             "data_config": asdict(cfg),
             "features_numeric": NUM_COLS,
@@ -307,6 +345,7 @@ def main():
         print(f"Best model: {best_name}")
         print(f"Saved local: {model_path}")
         print("Metrics:", best_metrics)
+        print("Plafond théorique:", oracle_metrics)
 
 
 if __name__ == "__main__":

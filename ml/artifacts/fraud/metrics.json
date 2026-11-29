@@ -1,7 +1,32 @@
 {
-  "model": "isolation_forest",
-  "auc": 0.5940196346582208,
-  "avg_precision": 0.0478207205464793,
+  "model": "hist_gradient_boosting",
+  "auc": 0.7195058542559658,
+  "pr_auc": 0.12444295654295129,
+  "operating_points": {
+    "0.5": {
+      "alert_rate": 0.30825,
+      "recall_fraud": 0.665314401622718,
+      "precision_fraud": 0.0665044606650446
+    },
+    "0.7": {
+      "alert_rate": 0.042,
+      "recall_fraud": 0.2129817444219067,
+      "precision_fraud": 0.15625
+    },
+    "0.85": {
+      "alert_rate": 0.0103125,
+      "recall_fraud": 0.09939148073022312,
+      "precision_fraud": 0.296969696969697
+    }
+  },
+  "baseline_isolation_forest": {
+    "auc": 0.5940196346582208,
+    "pr_auc": 0.0478207205464793
+  },
+  "oracle_metrics": {
+    "auc": 0.7240774335898293,
+    "pr_auc": 0.11446291336107799
+  },
   "fraud_rate": 0.0307875,
   "data_config": {
     "n_samples": 80000,
@@ -21,5 +46,5 @@
     "is_new_device"
   ],
   "target": "is_fraud",
-  "score_normalization": "minmax_on_test (MVP)"
+  "score": "predict_proba (classe fraude, class_weight=balanced)"
 }

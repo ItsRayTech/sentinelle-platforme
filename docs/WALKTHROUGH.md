@@ -17,7 +17,7 @@ graph TD
 
     subgraph Decision_Engine
         API -->|Load| CR[Credit Risk Model - LogReg/XGB]
-        API -->|Load| FR[Fraud Model - Isolation Forest]
+        API -->|Load| FR[Fraud Model - Gradient Boosting]
         API -->|Track| MLF[MLflow Server - 5001]
     end
 

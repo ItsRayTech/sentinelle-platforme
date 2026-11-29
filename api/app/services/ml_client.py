@@ -92,7 +92,8 @@ def _load_fraud_model() -> object:
         import json
         data = json.loads(metrics_path.read_text(encoding="utf-8"))
         seed = data.get("data_config", {}).get("seed", "na")
-        _FRAUD_VERSION = f"fraud:isolation_forest(seed={seed})"
+        model_name = data.get("model", "isolation_forest")
+        _FRAUD_VERSION = f"fraud:{model_name}(seed={seed})"
     else:
         _FRAUD_VERSION = "fraud:model.joblib"
 
@@ -208,6 +209,23 @@ def compute_shap_values(model_pipeline, X_df) -> list[dict]:
     return result[:5] # Top 5
 
 
+def compute_fraud_score(fraud_model, Xf: pd.DataFrame) -> float:
+    """
+    Score de fraude dans [0, 1].
+    - Modèle supervisé (predict_proba) : probabilité de la classe fraude.
+    - Ancien modèle Isolation Forest (decision_function) : conservé pour compatibilité.
+      Attention : sigmoid(-decision_function) reste coincé entre ~0.45 et ~0.52,
+      il n'atteint donc jamais le seuil d'alerte (0.85). C'est pourquoi le modèle
+      déployé est désormais supervisé.
+    """
+    if hasattr(fraud_model, "predict_proba"):
+        score = float(fraud_model.predict_proba(Xf)[:, 1][0])
+    else:
+        anomaly_score = -float(fraud_model.decision_function(Xf)[0])
+        score = 1.0 / (1.0 + np.exp(-anomaly_score))
+    return float(np.clip(score, 0.0, 1.0))
+
+
 def predict_risk_and_fraud(payload: DecisionRequest) -> tuple[float, float, dict, list]:
     model = _load_model()
 
@@ -250,14 +268,7 @@ def predict_risk_and_fraud(payload: DecisionRequest) -> tuple[float, float, dict
     }
     Xf = pd.DataFrame([X_fraud])
     
-    # Cette logique suppose une Isolation Forest ou similaire
-    # score d'anomalie -> normalisé 0..1
-    normal_score = fraud_model.decision_function(Xf)
-    anomaly_score = -float(normal_score[0])
-
-    # Normalisation MVP
-    fraud_score = 1.0 / (1.0 + np.exp(-anomaly_score))
-    fraud_score = float(np.clip(fraud_score, 0.0, 1.0))
+    fraud_score = compute_fraud_score(fraud_model, Xf)
 
     model_versions = {
         "credit_risk": _MODEL_VERSION or "credit_risk:model.joblib",

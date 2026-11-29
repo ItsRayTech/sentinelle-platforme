@@ -1,16 +1,18 @@
 # Carte du Modèle : Risque & Fraude
 
 ## Version
-- **Version du Modèle** : credit_risk:v1 / fraud:v1
-- **Date** : 2026-02
-- **Statut** : MVP (Scoring déterministe baseline)
+- **Version du Modèle** : credit_risk:v2 / fraud:v2
+- **Date** : 2026-11
+- **Statut** : MVP entraîné sur données synthétiques
 
 ## Objectif
-Évaluer le risque de crédit (probabilité de défaut) et le risque de fraude (détection d'anomalies) pour les transactions financières en temps réel.
+Évaluer le risque de crédit (probabilité de défaut) et le risque de fraude (probabilité de fraude) pour les transactions financières en temps réel.
 
 ## Jeux de Données
-*   **Données d'entraînement** : [Nom du Dataset Interne, ex: Historique Crédit Pseudonymisé 2023-2025] ou [Dataset de Référence Synthétique]
-*   **Licence** : Propriétaire / Évaluation uniquement.
+*   **Crédit** : 50 000 dossiers synthétiques générés par `ml/training/train_credit_risk.py` (seed 42), taux de défaut 9,2 %.
+*   **Fraude** : 80 000 transactions synthétiques générées par `ml/training/train_fraud.py` (seed 42), taux de fraude 3,1 %.
+*   **Découpage** : 80 % entraînement / 20 % test, stratifié sur la cible.
+*   **Licence** : données synthétiques, aucune donnée réelle de client.
 
 ## Variables Utilisées
 *   **Client** : `age`, `income_annual` (revenu annuel), `employment_status` (statut emploi), `debt_to_income` (taux endettement), `credit_history_length` (historique crédit), `num_open_accounts` (comptes ouverts), `late_payments_12m` (retards paiement 12m)
@@ -23,13 +25,21 @@
 - Les variables utilisées sont suffisantes pour estimer le risque sans information identifiante directe.
 
 ## Architecture du Modèle
-*   **Risque Crédit** : Régression Logistique (baseline) + XGBoost (cible).
-*   **Détection Fraude** : Isolation Forest / Détection d'Anomalies Non Supervisée (ou XGBoost si labels existants).
+*   **Risque Crédit** : Régression Logistique (`class_weight="balanced"`), déployée. XGBoost (`scale_pos_weight`) en challenger.
+*   **Détection Fraude** : HistGradientBoosting supervisé (`class_weight="balanced"`), déployé. Isolation Forest non supervisée en baseline.
 
-## Métriques (Cible)
-*   **AUC** : > 0.85
-*   **Recall (Défaut)** : > 0.70
-*   **Calibration** : Score de Brier surveillé.
+## Métriques mesurées (jeu de test)
+Le plafond théorique est l'AUC obtenue avec la vraie probabilité utilisée par le générateur : aucun modèle ne peut le dépasser.
+
+| Modèle | AUC | PR-AUC | Plafond (AUC) |
+|---|---|---|---|
+| Crédit – Régression logistique | 0,762 | 0,311 | 0,762 |
+| Crédit – XGBoost | 0,749 | 0,297 | 0,762 |
+| Fraude – Gradient Boosting | 0,720 | 0,124 | 0,724 |
+| Fraude – Isolation Forest | 0,594 | 0,048 | 0,724 |
+
+*   **Crédit, seuil 0,5** : recall défaut 0,67, précision 0,20. Score de Brier 0,19 (probabilités gonflées par la pondération des classes : à recalibrer avant un usage comme probabilité réelle).
+*   **Fraude, seuil d'alerte 0,85** : 1 % des transactions alertées, précision 30 %, recall 10 %. Seuil 0,7 : 4 % d'alertes, recall 21 %.
 
 ## Équité & Biais
 - Surveillance des métriques par segment d'âge.
